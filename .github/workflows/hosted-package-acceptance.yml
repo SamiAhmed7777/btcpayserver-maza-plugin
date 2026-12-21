@@ -1,0 +1,67 @@
+name: MAZA official hosted prerelease acceptance
+on:
+  push:
+    paths:
+      - '.github/workflows/hosted-package-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hosted-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [wallet, watchonly]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 1e09c80f769ba745cbb8fc6e66bbc36ac915e128
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: btcpayserver/btcpayserver
+          ref: d77917cc4dc7c67e7be0a2f1694b9c606013209e
+          path: work/btcpayserver
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build exact pinned stock host and run unit checks
+        run: bash plugin/build-package.sh
+      - name: Fetch and verify the exact official hosted Builder archive
+        run: |
+          set -euo pipefail
+          id=BTCPayServer.Plugins.Maza
+          arc="work/plugin-package/$id/0.2.0/$id.btcpay"
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-filesize 67108864 -o "$arc.hosted" 'https://btcpaypluginbuilder.blob.core.windows.net/artifacts/mazacoin/0/BTCPayServer.Plugins.Maza.btcpay'
+          printf '%s  %s\n' '7df2a7b61b304c4b0c3ff34123cec6ff4e9a23db4de716aad7e6396eab6f487c' "$arc.hosted" | sha256sum -c -
+          python3 - "$arc.hosted" <<'PY'
+          import stat, sys, zipfile
+          expected = {'BTCPayServer.Plugins.Maza.dll', 'BTCPayServer.Plugins.Maza.deps.json'}
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              entries = z.infolist()
+              assert len(entries) == 2 and set(z.namelist()) == expected
+              for entry in entries:
+                  assert not entry.is_dir() and not stat.S_ISLNK(entry.external_attr >> 16)
+                  assert 0 < entry.file_size <= 64 * 1024 * 1024
+              assert z.testzip() is None
+          print('PASS: hosted build 0 SHA-256 and exact archive member allowlist')
+          PY
+          mv "$arc.hosted" "$arc"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: SamiAhmed7777/maza
+          ref: 03e8f72746757b603d9855d3130cbffcd5100430
+          path: work/core
+          persist-credentials: false
+      - name: Build disposable test-only MAZA daemon
+        run: bash regtest/build.sh
+      - name: Install hosted archive and test checkout in isolated regtest
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          sudo -n unshare --net bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env PATH="$2" DOTNET_ROOT="$3" bash plugin/run-regtest.sh "$4"
+          ' _ "$USER" "$PATH" "${DOTNET_ROOT:-}" "${{ matrix.mode }}"
