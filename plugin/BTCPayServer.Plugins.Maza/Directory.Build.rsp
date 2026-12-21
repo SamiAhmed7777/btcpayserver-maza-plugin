@@ -1,0 +1,5 @@
+# The stock BTCPay 2.5.0 project-reference graph can build its shared
+# multi-targeted Client and Rating projects twice during dotnet publish.
+# Serialize command-line builds (including the unmodified Builder worker).
+-maxcpucount:1
+-property:BuildInParallel=false

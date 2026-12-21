@@ -1,0 +1,98 @@
+name: MAZA standalone plugin regtest
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'plugin/**'
+      - '.github/workflows/maza-plugin-regtest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [wallet, watchonly]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: btcpayserver/btcpayserver
+          ref: d77917cc4dc7c67e7be0a2f1694b9c606013209e
+          path: work/btcpayserver
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.405'
+      - name: Offline package verification tests
+        run: python3 -m unittest discover -s plugin/tests -p 'test_*.py' -v
+      - name: Build and package standalone plugin against stock host
+        run: bash plugin/build-package.sh
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: SamiAhmed7777/maza
+          ref: 03e8f72746757b603d9855d3130cbffcd5100430
+          path: work/core
+          persist-credentials: false
+      - name: Build test-only MAZA native daemon
+        run: bash regtest/build.sh
+      - name: Exact package on real isolated native regtest
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          sudo -n unshare --net bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env PATH="$2" DOTNET_ROOT="$3" bash plugin/run-regtest.sh "$4"
+          ' _ "$USER" "$PATH" "${DOTNET_ROOT:-}" "${{ matrix.mode }}"
+  builder-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: btcpayserver/btcpayserver
+          ref: d77917cc4dc7c67e7be0a2f1694b9c606013209e
+          path: work/btcpayserver
+          persist-credentials: false
+      - name: Local official Builder worker preflight
+        run: bash plugin/builder-preflight.sh
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: btcpayserver/btcpayserver
+          ref: d77917cc4dc7c67e7be0a2f1694b9c606013209e
+          path: work/btcpayserver
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.405'
+      - name: Restore and audit pinned stock host and plugin dependencies
+        run: |
+          set -o pipefail
+          project=plugin/BTCPayServer.Plugins.Maza/BTCPayServer.Plugins.Maza.csproj
+          dotnet restore "$project" -p:NuGetAudit=true -p:NuGetAuditMode=all --verbosity minimal 2>&1 | tee audit-restore.log
+          if grep -E 'NU1900|NU1905' audit-restore.log; then
+            echo 'NuGet audit source unavailable'
+            exit 1
+          fi
+          dotnet list "$project" package --vulnerable --include-transitive --format json --output-version 1 --no-restore > audit.json
+          cat audit.json
+          python3 plugin/verify-audit.py audit.json
+          if grep -E 'NU190[1-4]' audit-restore.log; then
+            echo 'Unresolved restore-time dependency advisory'
+            exit 1
+          fi

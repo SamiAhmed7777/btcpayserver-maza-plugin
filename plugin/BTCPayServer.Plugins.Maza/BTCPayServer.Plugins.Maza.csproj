@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
+    <Product>MazaCoin regtest</Product>
+    <Description>Experimental MazaCoin receive-only regtest payment plugin for BTCPay Server.</Description>
+    <Version>0.2.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../work/btcpayserver/BTCPayServer/BTCPayServer.csproj">
+      <Properties>StaticWebAssetsEnabled=false</Properties>
+      <Private>false</Private>
+      <ExcludeAssets>runtime;native;build;buildTransitive;contentFiles</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+  <Target Name="RestrictMazaPluginPublish" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_MazaPluginPublish Include="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.RelativePath)' == '$(AssemblyName).dll' Or '%(ResolvedFileToPublish.RelativePath)' == '$(AssemblyName).deps.json'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" />
+      <ResolvedFileToPublish Include="@(_MazaPluginPublish)" />
+    </ItemGroup>
+  </Target>
+</Project>
