@@ -1,6 +1,6 @@
 # MazaCoin payment plugin for BTCPay Server
 
-Development source for a receive-only MAZA plugin. **Do not install on production or use real funds.** It is not listed, released, or endorsed by BTCPay Server.
+Development source for a receive-only MAZA plugin. **Do not install on production or use real funds.** Published in the official BTCPay Server Plugin Builder directory as `mazacoin` v0.2.0 (host BTCPay Server 2.5.1); not endorsed by BTCPay Server.
 
 This candidate packs against pinned stock BTCPay Server v2.5.1 and includes an isolated regtest laboratory for two wallet modes: wallet-generated fixture addresses and operator-provisioned watch-only addresses. Only the explicit regtest opt-in is available. The watch-only path forbids address creation and spending calls, rejects previously observed addresses, checks exact store labels and output scripts, monitors canonical confirmations, and uses durable invoice/address reservations. Full production activation, scalability, long-horizon reorganization and mainnet consensus acceptance remain outstanding.
 
