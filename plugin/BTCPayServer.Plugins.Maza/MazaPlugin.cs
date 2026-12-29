@@ -17,7 +17,7 @@ namespace BTCPayServer.Plugins.Maza;
 
 public sealed class MazaPlugin : BaseBTCPayServerPlugin
 {
-    public override Version Version => new(0, 2, 0);
+    public override Version Version => new(1, 0, 0);
     public override IBTCPayServerPlugin.PluginDependency[] Dependencies { get; } =
     [
         new() { Identifier = "BTCPayServer", Condition = ">=2.5.1" }
@@ -27,7 +27,7 @@ public sealed class MazaPlugin : BaseBTCPayServerPlugin
         var network = new MazaNetwork
         {
             CryptoCode = "MAZA",
-            DisplayName = "MazaCoin (regtest)",
+            DisplayName = "MazaCoin",
             Divisibility = 8,
             CryptoImagePath = "",
             UriScheme = "maza",
@@ -61,24 +61,54 @@ public sealed class MazaPlugin : BaseBTCPayServerPlugin
         // The host strips the BTCPAY_ prefix. Resolve its actual network using the
         // same configuration function as BTCPay itself (including CLI overrides).
         string? Read(string key) => config[key] ?? config["BTCPAY_" + key];
-        var enabled = Read("MAZA_ENABLE_REGTEST");
-        var watchOnly = string.Equals(Read("MAZA_WATCHONLY_REGTEST"), "true", StringComparison.OrdinalIgnoreCase);
+        static bool IsTrue(string? value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+        // Exactly one chain may be enabled, and it must be the chain this BTCPay host runs.
+        var enabled = MazaChain.All.Where(c => IsTrue(Read(c.EnableVariable))).ToList();
         var hostNetwork = DefaultConfiguration.GetNetworkType(config);
         Uri.TryCreate(Read("MAZA_DAEMON_URI"), UriKind.Absolute, out var uri);
         var username = Read("MAZA_DAEMON_USERNAME");
         var password = Read("MAZA_DAEMON_PASSWORD");
-        if (!string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase)
-            || hostNetwork != ChainName.Regtest
-            || !MazaRpcClient.IsAllowedEndpoint(uri) || string.IsNullOrWhiteSpace(username)
+        var watchOnly = false;
+        var reorgWindow = 30;
+        if (enabled.Count != 1)
+        {
+            log.LogWarning("MAZA plugin inactive: enable exactly one of {Variables}",
+                string.Join(", ", MazaChain.All.Select(c => c.EnableVariable)));
+            return result;
+        }
+        var chain = enabled[0];
+        watchOnly = IsTrue(Read("MAZA_WATCHONLY_" + chain.Name.ToUpperInvariant()));
+        if (HostChain(chain) != hostNetwork)
+        {
+            log.LogWarning("MAZA plugin inactive: {Variable} does not match this host's network {Network}",
+                chain.EnableVariable, hostNetwork);
+            return result;
+        }
+        if (!MazaRpcClient.IsAllowedEndpoint(uri) || string.IsNullOrWhiteSpace(username)
             || username.Contains(':') || string.IsNullOrEmpty(password))
         {
-            log.LogWarning("MAZA plugin inactive: explicit regtest-only loopback RPC configuration required");
+            log.LogWarning("MAZA plugin inactive: an authenticated MAZA RPC endpoint is required");
             return result;
+        }
+        if (int.TryParse(Read("MAZA_REORG_WINDOW_DAYS"), out var days) && days is >= 1 and <= 3650)
+        {
+            reorgWindow = days;
         }
         result.Items["MAZA"] = new MazaConfigurationItem
         {
-            DaemonRpcUri = uri, Username = username, Password = password, WatchOnly = watchOnly
+            DaemonRpcUri = uri, Username = username, Password = password,
+            WatchOnly = watchOnly,
+            Chain = chain,
+            ReorgWindowDays = reorgWindow
         };
         return result;
     }
+
+    private static ChainName? HostChain(MazaChain chain) => chain.Name switch
+    {
+        "main" => ChainName.Mainnet,
+        "test" => ChainName.Testnet,
+        "regtest" => ChainName.Regtest,
+        _ => null
+    };
 }

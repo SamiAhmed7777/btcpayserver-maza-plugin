@@ -45,7 +45,7 @@ timeout 60 "${cli[@]}" -rpcwait getblockcount
 [[ $("${cli[@]}" getconnectioncount) == 0 ]]
 "${cli[@]}" generate 105 >/dev/null
 id=BTCPayServer.Plugins.Maza
-archive="$PWD/work/plugin-package/$id/0.2.0/$id.btcpay"
+archive="$PWD/work/plugin-package/$id/1.0.0/$id.btcpay"
 unzip -p "$archive" "$id.dll" > "$tmp/expected.dll"
 cp "$archive" "$tmp/plugins/"
 printf 'install:%s\n' "$id" > "$tmp/plugins/commands"
@@ -62,11 +62,11 @@ start_btcpay() {
   btp=$!
   for attempt in {1..90}; do
     kill -0 "$btp" || break
-    if grep -F "Running plugin $id - 0.2.0" "$tmp/bt.log" >/dev/null &&
+    if grep -F "Running plugin $id - 1.0.0" "$tmp/bt.log" >/dev/null &&
        test -s "$tmp/plugins/$id/$id.dll"; then break; fi
     sleep 2
   done
-  grep -F "Running plugin $id - 0.2.0" "$tmp/bt.log"
+  grep -F "Running plugin $id - 1.0.0" "$tmp/bt.log"
   cmp "$tmp/expected.dll" "$tmp/plugins/$id/$id.dll"
   echo 'PASS: stock BTCPay loaded exact MAZA package DLL'
 }

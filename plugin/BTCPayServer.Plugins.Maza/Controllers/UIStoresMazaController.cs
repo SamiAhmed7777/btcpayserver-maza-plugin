@@ -78,7 +78,7 @@ public class UIStoresMazaController : Controller
         store.SetStoreBlob(blob);
 
         await _storeRepository.UpdateStore(store);
-        TempData[WellKnownTempData.SuccessMessage] = "MAZA regtest settings saved.";
+        TempData[WellKnownTempData.SuccessMessage] = "MAZA settings saved.";
         return RedirectToAction(nameof(Settings), new { storeId });
     }
 }

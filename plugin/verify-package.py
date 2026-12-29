@@ -8,7 +8,7 @@ import sys
 import zipfile
 
 PLUGIN = 'BTCPayServer.Plugins.Maza'
-VERSION = '0.2.0'
+VERSION = '1.0.0'
 FILES = {PLUGIN + '.dll', PLUGIN + '.deps.json'}
 MAX_SIZE = 64 * 1024 * 1024
 

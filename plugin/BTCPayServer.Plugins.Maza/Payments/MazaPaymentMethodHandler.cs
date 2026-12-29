@@ -39,11 +39,11 @@ public class MazaPaymentMethodHandler : IPaymentMethodHandler
     private MazaRpcClient? CreateClient()
     {
         var item = _configuration.Get(_network.CryptoCode);
-        if (item?.DaemonRpcUri is null)
+        if (item?.DaemonRpcUri is null || item.Chain is null)
         {
             return null;
         }
-        return new MazaRpcClient(item.DaemonRpcUri, item.Username, item.Password, item.WatchOnly);
+        return new MazaRpcClient(item.DaemonRpcUri, item.Username, item.Password, item.Chain, item.WatchOnly);
     }
 
     public Task BeforeFetchingRates(PaymentMethodContext context)
@@ -63,7 +63,7 @@ public class MazaPaymentMethodHandler : IPaymentMethodHandler
 
         try
         {
-            await rpc.RequireRegtestAsync();
+            await rpc.RequireChainAsync();
         }
         catch (Exception ex)
         {

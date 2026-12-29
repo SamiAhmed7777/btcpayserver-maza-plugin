@@ -5,9 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
-    <Product>MazaCoin regtest</Product>
-    <Description>Experimental MazaCoin receive-only regtest payment plugin for BTCPay Server.</Description>
-    <Version>0.2.0</Version>
+    <Product>MazaCoin</Product>
+    <Description>Receive-only MazaCoin (MAZA) payment plugin for BTCPay Server.</Description>
+    <Version>1.0.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -20,11 +19,14 @@ using Newtonsoft.Json.Linq;
 namespace BTCPayServer.Plugins.Maza;
 
 /// <summary>
-/// Regtest-only wallet discovery; settlement requires a stable canonical block and six confirmations.
+/// Wallet discovery and settlement for the enabled MAZA chain. A payment counts only while
+/// its block is the canonical block at that height, and only at six confirmations.
 /// </summary>
 public class MazaListener : BackgroundService
 {
     private const int PollSeconds = 10;
+    private const int PageSize = 200;
+    private const int MaxReorgPages = 50;
     private const decimal UnitsPerMaza = MazaEvidence.UnitsPerMaza;
 
     private readonly InvoiceRepository _invoiceRepository;
@@ -86,50 +88,25 @@ public class MazaListener : BackgroundService
         }
         var handler = (MazaPaymentMethodHandler)h;
         var item = _configuration.Get("MAZA");
-        if (item?.DaemonRpcUri is null)
+        if (item?.DaemonRpcUri is null || item.Chain is null)
         {
             return;
         }
 
-        using var rpc = new MazaRpcClient(item.DaemonRpcUri, item.Username, item.Password, item.WatchOnly);
-        await rpc.RequireRegtestAsync(ct);
+        using var rpc = new MazaRpcClient(item.DaemonRpcUri, item.Username, item.Password, item.Chain, item.WatchOnly);
+        await rpc.RequireChainAsync(ct);
 
         var monitored = await _invoiceRepository.GetMonitoredInvoices(pmi);
         var byId = monitored.ToDictionary(i => i.Id);
+        await AddReorgWindowInvoicesAsync(byId, pmi, item, ct);
 
-        // GetMonitoredInvoices stops returning an invoice once its payment is settled
-        // and the invoice is complete, so a reorganization after settlement would never
-        // be seen. Re-check recent invoices that carry a MAZA payment (reorg window).
-        try
-        {
-            var recent = await _invoiceRepository.GetInvoices(new InvoiceQuery
-            {
-                StartDate = DateTimeOffset.UtcNow.AddHours(-2),
-                IncludeArchived = true,
-                Take = 200
-            });
-            foreach (var inv in recent)
-            {
-                if (byId.ContainsKey(inv.Id))
-                {
-                    continue;
-                }
-                var p = inv.GetPaymentPrompt(pmi);
-                if (p?.Destination is null || !p.Activated)
-                {
-                    continue;
-                }
-                if (!inv.GetPayments(false).Any(x => x.PaymentMethodId == pmi))
-                {
-                    continue;
-                }
-                byId[inv.Id] = inv;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "MAZA listener recent-invoice scan failed");
-        }
+        // One wallet-wide call per poll yields every address that has ever been paid,
+        // with its paying transaction ids; no per-invoice history scan is needed.
+        var received = await rpc.GetReceivedIndexAsync(ct);
+        var mempool = (await rpc.CallAsync("getrawmempool", [false], ct))
+            .EnumerateArray().Select(x => x.GetString() ?? throw new FormatException("Invalid mempool")).ToHashSet();
+        if (mempool.Any(x => !MazaEvidence.IsHash(x)))
+            throw new FormatException("Malformed MAZA mempool");
 
         foreach (var invoice in byId.Values)
         {
@@ -140,7 +117,7 @@ public class MazaListener : BackgroundService
             }
             try
             {
-                await CheckInvoiceAsync(invoice, prompt, pmi, handler, rpc, ct);
+                await CheckInvoiceAsync(invoice, prompt, pmi, handler, rpc, received, mempool, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -153,25 +130,73 @@ public class MazaListener : BackgroundService
         }
     }
 
+    /// <summary>
+    /// GetMonitoredInvoices stops returning an invoice once its payment settles and the
+    /// invoice completes, so a reorganization after settlement would never be seen. Re-check
+    /// every invoice in the reorg window that carries a MAZA payment, however old.
+    /// </summary>
+    private async Task AddReorgWindowInvoicesAsync(
+        Dictionary<string, InvoiceEntity> byId, PaymentMethodId pmi, MazaConfigurationItem item, CancellationToken ct)
+    {
+        var start = DateTimeOffset.UtcNow.AddDays(-Math.Max(1, item.ReorgWindowDays));
+        try
+        {
+            for (var page = 0; page < MaxReorgPages; page++)
+            {
+                var batch = await _invoiceRepository.GetInvoices(new InvoiceQuery
+                {
+                    StartDate = start,
+                    IncludeArchived = true,
+                    Skip = page * PageSize,
+                    Take = PageSize
+                }, ct);
+                foreach (var inv in batch)
+                {
+                    if (byId.ContainsKey(inv.Id))
+                    {
+                        continue;
+                    }
+                    var p = inv.GetPaymentPrompt(pmi);
+                    if (p?.Destination is null || !p.Activated)
+                    {
+                        continue;
+                    }
+                    if (!inv.GetPayments(false).Any(x => x.PaymentMethodId == pmi))
+                    {
+                        continue;
+                    }
+                    byId[inv.Id] = inv;
+                }
+                if (batch.Length < PageSize)
+                {
+                    return;
+                }
+            }
+            _logger.LogWarning(
+                "MAZA reorg window scan stopped at {Pages} pages; older invoices are not re-verified this poll",
+                MaxReorgPages);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "MAZA listener reorg-window scan failed");
+        }
+    }
+
     private record Observation(string Id, MazaPaymentData Data, PaymentStatus Status);
     private async Task CheckInvoiceAsync(
         InvoiceEntity invoice, PaymentPrompt prompt, PaymentMethodId pmi,
-        MazaPaymentMethodHandler handler, MazaRpcClient rpc, CancellationToken ct)
+        MazaPaymentMethodHandler handler, MazaRpcClient rpc,
+        IReadOnlyDictionary<string, HashSet<string>> received, HashSet<string> mempool, CancellationToken ct)
     {
         var address = prompt.Destination!;
         await rpc.VerifyOwnedAddressAsync(address, invoice.StoreId, ct);
-        var tip = await rpc.RequireRegtestAsync(ct);
+        var tip = await rpc.GetTipAsync(ct);
         var existing = invoice.GetPayments(false).Where(p => p.PaymentMethodId == pmi)
             .ToDictionary(p => p.Id);
-        // Query a bounded account-specific wallet history. Truncation never
-        // means absence. Independently recheck every known payment, including
-        // conflicted entries omitted from listtransactions.
-        var rows = await rpc.CallAsync("listtransactions", [invoice.StoreId, 501, 0, rpc.WatchOnly], ct);
-        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() >= 501)
-            throw new MazaRpcException("MAZA wallet history exceeds bounded lab scan");
+        // Candidates come from the complete wallet-wide received index plus every
+        // payment already persisted, so a conflicted row the index omits is rechecked too.
         var candidates = new HashSet<string>();
-        foreach (var row in rows.EnumerateArray())
-            if (MazaEvidence.MatchesReceive(row, address)) candidates.Add(MazaEvidence.Hash(row, "txid"));
+        if (received.TryGetValue(address, out var paid)) candidates.UnionWith(paid);
         foreach (var prior in existing.Values)
         {
             var data = prior.GetDetails<MazaPaymentData>(handler);
@@ -179,10 +204,6 @@ public class MazaListener : BackgroundService
                 throw new FormatException("Invalid persisted MAZA payment");
             candidates.Add(data.TransactionId);
         }
-        var mempool = (await rpc.CallAsync("getrawmempool", [false], ct))
-            .EnumerateArray().Select(x => x.GetString() ?? throw new FormatException("Invalid mempool")).ToHashSet();
-        if (mempool.Any(x => !MazaEvidence.IsHash(x)))
-            throw new FormatException("Malformed MAZA mempool");
         var observed = new Dictionary<string, Observation>();
         foreach (var txid in candidates)
         {
@@ -234,7 +255,7 @@ public class MazaListener : BackgroundService
                 throw new FormatException("Wrong transaction or mining reward");
             var outputs = decoded.GetProperty("vout").EnumerateArray()
                 .ToDictionary(v => v.GetProperty("n").GetInt64());
-            var script = MazaEvidence.RecipientScript(address);
+            var script = MazaEvidence.RecipientScript(address, rpc.Chain);
             foreach (var row in tx.GetProperty("details").EnumerateArray())
             {
                 if (!MazaEvidence.MatchesReceive(row, address)) continue;
@@ -257,7 +278,7 @@ public class MazaListener : BackgroundService
         }
         // Do not mutate accounting based on a partial scan, a changing tip, or
         // a historical wallet row disappearing unexpectedly.
-        if (existing.Keys.Any(id => !observed.ContainsKey(id)) || await rpc.RequireRegtestAsync(ct) != tip)
+        if (existing.Keys.Any(id => !observed.ContainsKey(id)) || await rpc.GetTipAsync(ct) != tip)
             throw new MazaRpcException("Incomplete or changed MAZA payment evidence");
         var updated = new List<PaymentEntity>();
         foreach (var item in observed.Values)

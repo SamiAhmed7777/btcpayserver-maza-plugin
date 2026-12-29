@@ -19,7 +19,7 @@ out="$PWD/work/plugin-package"
 test ! -e "$out"
 mkdir "$out"
 dotnet "$packer/bin/Release/net10.0/BTCPayServer.PluginPacker.dll" "$stage" "$id" "$out"
-package="$out/$id/0.2.0"
+package="$out/$id/1.0.0"
 (cd "$package"; sha256sum -c SHA256SUMS)
 python3 -m unittest discover -s plugin/tests -p 'test_*.py' -v
 python3 plugin/verify-package.py "$stage" "$package/$id.btcpay" "$package/$id.btcpay.json"
